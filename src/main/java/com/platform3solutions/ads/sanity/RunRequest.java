@@ -9,6 +9,7 @@ public class RunRequest {
     public String profileName;
     public String groupName;
     public String choice;
+    public String level;
     public String schema;
     public String table;
     public String sourcePath;

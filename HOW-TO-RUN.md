@@ -70,7 +70,7 @@ One run at a time. The page shows the script output and the pass, fail, and skip
 
 The script asks for the ingestion mode first. It then runs in this order.
 
-1. **authenticate.** Sign in, or use `ADS_AUTH_TOKEN` when that is set. A rejected token falls back to username and password.
+1. **authenticate.** Sign in, or use `ADS_AUTH_TOKEN` when that is set. A rejected token falls back to username and password. The password from the form or `ads-be-sanity.env` is plain text. The sign-in body sends it Base64-encoded, the same way the ADS login page does.
 2. **resolveLiveReferences.** Look up `ADS_GROUP_NAME` and `INGESTION_PROFILE_NAME` on the host. The profile supplies the profile id and the storage type. The storage policy is the live policy of that storage type, with the default tier preferred.
 3. **metadata upload.** Create an application and upload `Metadata_Upload/2000_Tables.json`. Create another and upload `Multi_schmea_metadata_Upload/MultipleSchema.zip`. Each upload waits until that metadata job completes.
 4. **ingest data,** when that mode is selected. Import `Import_Application/Tpch.zip`, wait until application creation, metadata upload, and search import are complete, then call table, schema, and application ingestion. The names and path are the ones entered at the prompt.
@@ -143,9 +143,9 @@ Sign-in, the live lookup, both metadata uploads, the data import, and the CSV an
 
 ### `--skip-import`
 
-The data import is not started. The three data ingest cases are skipped with it. CSV and content still run when that mode is selected.
+The application import is not started. Ingest data still runs: it creates an application, uploads metadata, and ingests the level selected in the UI (`table`, `schema`, or `application`). CSV and content still run when that mode is selected.
 
-Sign-in, the live lookup, and both metadata uploads still run. On a live run `Tpch.zip` is not uploaded.
+Sign-in, the live lookup, and both metadata uploads still run. On a live run `Tpch.zip` is not uploaded. Search needs that import, so a search run with this flag has no imported application id.
 
 ### `--cleanup`
 
@@ -171,8 +171,8 @@ Flags combine. Each one only changes its own step.
 |---|---|
 | `./run.sh --dry-run` | Full rehearsal of the selected mode. No host calls. Nothing is deleted. |
 | `./run.sh --dry-run --skip-ingestion` | Rehearsal. Metadata uploads and creates are printed. Job triggers are skipped. |
-| `./run.sh --dry-run --skip-import` | Rehearsal. Data import and the three data ingest cases are skipped. CSV and content are still printed when selected. |
-| `./run.sh --skip-ingestion --skip-import` | Live sign-in, lookup, and metadata uploads. No data import and no job triggers. CSV and content applications are still created when selected. |
+| `./run.sh --dry-run --skip-import` | Rehearsal. The application import is skipped. Create, metadata upload, and data ingestion are still printed. |
+| `./run.sh --skip-ingestion --skip-import` | Live sign-in, lookup, metadata uploads, and the created data application. No import and no job triggers. |
 | `./run.sh --cleanup` | Live run of the selected mode, then delete every application this run created. The imported application remains. |
 | `./run.sh --skip-ingestion --cleanup` | Live metadata uploads and import, no job triggers, then delete the created applications. |
 | `./run.sh --dry-run --cleanup` | Rehearsal, including the printed deletes. The host is not changed. |
@@ -193,7 +193,7 @@ When the terminal can ask, the script prints the choices and waits. Press Enter 
 
 | Choice | What runs, in this order |
 |---|---|
-| `1` or `data` | Ingest data: table, then schema, then application. The application comes from `Import_Application/Tpch.zip`. The script asks for the source path, schema name, and table name before the calls. |
+| `1` or `data` | Ingest data creates an application, uploads metadata, then ingests one level. A table name selects table. An empty table with a schema selects schema. Empty schema and table select application. |
 | `2` or `csv` | Ingest csv: table, then schema, then application. Each level creates an application and uploads the metadata in that folder. |
 | `3` or `content` | Ingest content: application only. |
 | `4` or `all` | Data, then csv, then content, then search. This is the default. |

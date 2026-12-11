@@ -24,6 +24,7 @@ final class DefaultsReader {
         defaults.put("profileName", pick(file, "INGESTION_PROFILE_NAME", ""));
         defaults.put("groupName", pick(file, "ADS_GROUP_NAME", "ADP_GROUP_SUPER_ADMINISTRATOR"));
         defaults.put("choice", pick(file, "ADS_INGESTION_CHOICE", "all"));
+        defaults.put("level", normalizeLevel(pick(file, "ADS_INGESTION_LEVEL", "table")));
         defaults.put("schema", pick(file, "ADS_SCHEMA", ""));
         defaults.put("table", pick(file, "ADS_TABLE", ""));
         defaults.put("sourcePath", pick(file, "ADS_SOURCE_PATH", ""));
@@ -72,6 +73,14 @@ final class DefaultsReader {
             return fromFile.trim();
         }
         return fallback;
+    }
+
+    private static String normalizeLevel(String raw) {
+        String value = raw == null ? "" : raw.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("schema".equals(value) || "application".equals(value) || "table".equals(value)) {
+            return value;
+        }
+        return "table";
     }
 
     private static boolean blank(String value) {

@@ -28,7 +28,7 @@
       <label>Host <input id="host" name="host" required></label>
       <label>Base URL <span class="note">(optional API root, without /login)</span> <input id="baseUrl" name="baseUrl" placeholder="https://ads-gcp.platform3solutions.com"></label>
       <label>Username <input id="username" name="username" autocomplete="username"></label>
-      <label>Password <span id="password-hint" class="note">(leave blank to use ads-be-sanity.env)</span> <input id="password" name="password" type="password" autocomplete="current-password"></label>
+      <label>Password <span id="password-hint" class="note">(type the plain password; it is Base64-encoded before sign-in. Leave blank to use the saved env password)</span> <input id="password" name="password" type="password" autocomplete="current-password"></label>
       <label>Profile name <input id="profileName" name="profileName" required></label>
       <label>Group name <input id="groupName" name="groupName" required></label>
     </fieldset>
@@ -44,14 +44,14 @@
       </label>
       <p class="note">Selected modes run in this order: data, csv, content, then search.</p>
       <label>Schema <input id="schema" name="schema"></label>
-      <label>Table <span class="note">(required for data table level)</span> <input id="table" name="table"></label>
+      <label>Table <span class="note">(a name here runs table level; leave empty for schema level)</span> <input id="table" name="table"></label>
       <label>Source path <input id="sourcePath" name="sourcePath"></label>
     </fieldset>
     <fieldset class="checks">
       <legend>Run options</legend>
       <label><input id="dryRun" name="dryRun" type="checkbox"> Dry run. Print the calls and do not contact the host.</label>
       <label><input id="skipIngestion" name="skipIngestion" type="checkbox"> Skip ingestion triggers. Metadata upload still runs.</label>
-      <label><input id="skipImport" name="skipImport" type="checkbox"> Skip the data import and the three data ingest cases.</label>
+      <label><input id="skipImport" name="skipImport" type="checkbox"> Skip the application import. Create, metadata upload, and ingestion still run.</label>
       <label><input id="cleanup" name="cleanup" type="checkbox"> Delete applications this run creates. The imported application stays.</label>
     </fieldset>
     <button id="start" type="submit">Start</button>
@@ -138,7 +138,7 @@
       });
       applyChoice(data.choice);
       if (data.passwordSet === "true") {
-        document.getElementById("password-hint").textContent = "(leave blank to use the saved env password)";
+        document.getElementById("password-hint").textContent = "(type the plain password; it is Base64-encoded before sign-in. Leave blank to use the saved env password)";
       }
     }
 

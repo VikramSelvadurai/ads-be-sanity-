@@ -223,6 +223,7 @@ public class SuiteRunService implements DisposableBean {
         line(body, "INGESTION_PROFILE_NAME", text(safe.profileName, ""));
         line(body, "ADS_GROUP_NAME", text(safe.groupName, "ADP_GROUP_SUPER_ADMINISTRATOR"));
         line(body, "ADS_INGESTION_CHOICE", choice);
+        line(body, "ADS_INGESTION_LEVEL", dataLevel(safe));
         line(body, "ADS_SCHEMA", text(safe.schema, ""));
         line(body, "ADS_TABLE", text(safe.table, ""));
         line(body, "ADS_SOURCE_PATH", text(safe.sourcePath, ""));
@@ -236,6 +237,16 @@ public class SuiteRunService implements DisposableBean {
             // Non-posix filesystems keep the temp directory default.
         }
         return file;
+    }
+
+    private static String dataLevel(RunRequest request) {
+        if (request != null && !blank(request.table)) {
+            return "table";
+        }
+        if (request != null && !blank(request.schema)) {
+            return "schema";
+        }
+        return "application";
     }
 
     private static String apiRoot(String raw) {

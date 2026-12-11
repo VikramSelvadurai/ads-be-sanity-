@@ -87,6 +87,7 @@ public final class AdsBeSanity {
     private String dataSchema = "";
     private String dataTable = "";
     private String dataSource = "";
+    private String createdDataApplicationName = "";
     private String importedApplicationName;
     private String importedApplicationId;
     private String importJobName;
@@ -146,9 +147,8 @@ public final class AdsBeSanity {
             printSummary();
             return 1;
         }
-        uploadMetadataCase(
-                "2000_Tables",
-                suiteFile("Metadata_Upload", "2000_Tables.json"));
+        Path metadataFile = metadataFile();
+        uploadMetadataCase(fileLabel(metadataFile), metadataFile);
         uploadMetadataCase(
                 "MultipleSchema",
                 suiteFile("Multi_schmea_metadata_Upload", "MultipleSchema.zip"));
@@ -173,10 +173,10 @@ public final class AdsBeSanity {
 
     private void chooseRun() {
         System.out.println("Metadata upload uses both folders:");
-        System.out.println("  1  Metadata_Upload/2000_Tables.json");
+        System.out.println("  1  Metadata_Upload/" + metadataFile().getFileName());
         System.out.println("  2  Multi_schmea_metadata_Upload/MultipleSchema.zip");
         System.out.println("Ingestion mode:");
-        System.out.println("  1  Ingest data     table, then schema, then application");
+        System.out.println("  1  Ingest data     create, upload metadata, then ingest the chosen level");
         System.out.println("  2  Ingest csv      table, then schema, then application");
         System.out.println("  3  Ingest content  application only");
         System.out.println("  4  All modes");
@@ -190,11 +190,13 @@ public final class AdsBeSanity {
             System.exit(2);
         }
         if (wants("data")) {
-            System.out.println("Ingest data uses Import_Application/Tpch.zip for the new application.");
-            System.out.println("The same API runs table, then schema, then application.");
+            System.out.println("Ingest data creates an application, uploads metadata, then ingests one level.");
+            System.out.println("A table name selects table level. An empty table with a schema selects schema level.");
+            System.out.println("Application import plus ingestion is a separate case.");
             dataSource = ask("Source path [" + show(config.sourcePath) + "]", config.sourcePath);
             dataSchema = ask("Schema name [" + show(config.schema) + "]", config.schema);
             dataTable = ask("Table name [" + show(config.table) + "]", config.table);
+            System.out.println("Data level: " + dataLevelLabel());
         }
         if (wants("csv")) {
             Path tableCsv = csvUpload("table");
@@ -321,33 +323,88 @@ public final class AdsBeSanity {
     }
 
     private void runDataIngestion() {
+        runCreatedDataIngestion();
+        runImportIngestion();
+    }
+
+    private void runCreatedDataIngestion() {
+        List<String> levels = dataLevels();
+        if (!createNamed("create_data", "Data")) {
+            record("upload_data", false, "application was not created");
+            record("wait_data", false, "application was not created");
+            for (String level : levels) {
+                record("ingest_data_" + level, false, "application was not created");
+            }
+            return;
+        }
+        createdDataApplicationName = applicationName;
+        String jobId = uploadMetadata("upload_data", metadataFile());
+        if (jobId == null) {
+            record("wait_data", false, "metadata upload was not accepted");
+            for (String level : levels) {
+                record("ingest_data_" + level, false, "metadata upload was not accepted");
+            }
+            return;
+        }
+        if (!waitForBackgroundJob("wait_data", jobId)) {
+            for (String level : levels) {
+                record("ingest_data_" + level, false, "metadata upload did not complete");
+            }
+            return;
+        }
+        if (config.skipIngestion) {
+            for (String level : levels) {
+                record("ingest_data_" + level, true, "skipped");
+            }
+            return;
+        }
+        for (String level : levels) {
+            ingestData("ingest_data_" + level, level, createdDataApplicationName);
+        }
+    }
+
+    private void runImportIngestion() {
         if (config.skipImport) {
             record("importApplication", true, "skipped");
-            record("waitForImport", true, "skipped because import was skipped");
-            record("ingest_data_table", true, "skipped because import was skipped");
-            record("ingest_data_schema", true, "skipped because import was skipped");
-            record("ingest_data_application", true, "skipped because import was skipped");
+            record("waitForImport", true, "skipped");
             return;
         }
         importApplication();
         if (!failed("importApplication")) {
             waitForImport();
         }
+        List<String> levels = dataLevels();
         if (config.skipIngestion) {
-            record("ingest_data_table", true, "skipped");
-            record("ingest_data_schema", true, "skipped");
-            record("ingest_data_application", true, "skipped");
+            for (String level : levels) {
+                record("ingest_import_" + level, true, "skipped");
+            }
             return;
         }
         if (failed("importApplication") || failed("waitForImport") || blank(importedApplicationName)) {
-            record("ingest_data_table", false, "import was not complete, so ingestion was not started");
-            record("ingest_data_schema", false, "import was not complete, so ingestion was not started");
-            record("ingest_data_application", false, "import was not complete, so ingestion was not started");
+            for (String level : levels) {
+                record("ingest_import_" + level, false, "import did not complete");
+            }
             return;
         }
-        ingestData("table");
-        ingestData("schema");
-        ingestData("application");
+        for (String level : levels) {
+            ingestData("ingest_import_" + level, level, importedApplicationName);
+        }
+    }
+
+    private List<String> dataLevels() {
+        List<String> levels = new ArrayList<String>();
+        levels.add(dataLevelLabel());
+        return levels;
+    }
+
+    private String dataLevelLabel() {
+        if (notBlank(dataTable)) {
+            return "table";
+        }
+        if (notBlank(dataSchema)) {
+            return "schema";
+        }
+        return "application";
     }
 
     private void runCsvIngestion() {
@@ -432,11 +489,7 @@ public final class AdsBeSanity {
             record("authenticate", false, "Set ADS_AUTH_TOKEN or ADS_USERNAME and ADS_PASSWORD");
             return;
         }
-        String body = "{"
-                + "\"username\":\"" + esc(config.username) + "\","
-                + "\"password\":\"" + esc(config.password) + "\","
-                + "\"authenticationType\":\"IN_MEMORY\""
-                + "}";
+        String body = signInBody();
         HttpResult result = send("POST", "/v1/core-system/oauth/sign-in", body, "application/json", false);
         if (!result.ok()) {
             record("authenticate", false, result.summary());
@@ -785,8 +838,7 @@ public final class AdsBeSanity {
         return false;
     }
 
-    private void ingestData(String level) {
-        String step = "ingest_data_" + level;
+    private void ingestData(String step, String level, String targetApplication) {
         String schema = "application".equals(level) ? "" : dataSchema;
         String table = "table".equals(level) ? dataTable : "";
         if ("table".equals(level) && blank(dataTable)) {
@@ -806,7 +858,7 @@ public final class AdsBeSanity {
             return;
         }
         String jobName = "Job_name_" + System.currentTimeMillis();
-        String preBody = sourceInput(level, schema, table, dataSource, importedApplicationName, jobName, false);
+        String preBody = sourceInput(level, schema, table, dataSource, targetApplication, jobName, false);
         log("input " + preBody);
         HttpResult pre = send(
                 "POST",
@@ -819,7 +871,7 @@ public final class AdsBeSanity {
             record(step, false, "pre-validation " + pre.summary());
             return;
         }
-        String inputJson = sourceInput(level, schema, table, dataSource, importedApplicationName, jobName, true);
+        String inputJson = sourceInput(level, schema, table, dataSource, targetApplication, jobName, true);
         triggerIngestion(step, jobName, inputJson, null, null);
     }
 
@@ -1446,6 +1498,20 @@ public final class AdsBeSanity {
         return json.toString();
     }
 
+    private Path metadataFile() {
+        Path tpch = suiteFile("Metadata_Upload", "tpch.json");
+        if (Files.isRegularFile(tpch)) {
+            return tpch;
+        }
+        return suiteFile("Metadata_Upload", "2000_Tables.json");
+    }
+
+    private static String fileLabel(Path file) {
+        String name = file.getFileName().toString();
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(0, dot) : name;
+    }
+
     private Path suiteFile(String folder, String name) {
         Path beside = Config.scriptDir().getParent().resolve(folder).resolve(name);
         if (Files.isRegularFile(beside)) {
@@ -1684,11 +1750,7 @@ public final class AdsBeSanity {
         if (blank(config.username) || blank(config.password)) {
             return false;
         }
-        String body = "{"
-                + "\"username\":\"" + esc(config.username) + "\","
-                + "\"password\":\"" + esc(config.password) + "\","
-                + "\"authenticationType\":\"IN_MEMORY\""
-                + "}";
+        String body = signInBody();
         HttpResult result = send("POST", "/v1/core-system/oauth/sign-in", body, "application/json", false);
         if (!result.ok()) {
             return false;
@@ -1909,12 +1971,21 @@ public final class AdsBeSanity {
                     + ", ADS_IMPORT_POLL_SECONDS=" + config.importPollSeconds;
         }
         if (name.startsWith("ingest_data_")) {
-            return "application=" + show(importedApplicationName)
+            return "application=" + show(createdDataApplicationName)
                     + ", mode=INGEST_SOURCE"
+                    + ", level=" + show(config.level)
                     + ", schema=" + show(dataSchema)
                     + ", table=" + show(dataTable)
                     + ", source=" + show(dataSource)
                     + ", INGESTION_PROFILE_NAME=" + show(config.profileName);
+        }
+        if (name.startsWith("ingest_import_")) {
+            return "application=" + show(importedApplicationName)
+                    + ", mode=INGEST_SOURCE"
+                    + ", level=" + show(config.level)
+                    + ", schema=" + show(dataSchema)
+                    + ", table=" + show(dataTable)
+                    + ", source=" + show(dataSource);
         }
         if (name.startsWith("ingest_")) {
             return "application=" + show(applicationName)
@@ -2045,6 +2116,19 @@ public final class AdsBeSanity {
             }
         }
         return null;
+    }
+
+    private String signInBody() {
+        return "{"
+                + "\"username\":\"" + esc(config.username) + "\","
+                + "\"password\":\"" + esc(base64(config.password)) + "\","
+                + "\"authenticationType\":\"IN_MEMORY\""
+                + "}";
+    }
+
+    private static String base64(String value) {
+        byte[] bytes = (value == null ? "" : value).getBytes(StandardCharsets.UTF_8);
+        return Base64.getEncoder().encodeToString(bytes);
     }
 
     private static String esc(String value) {
