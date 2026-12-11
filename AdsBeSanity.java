@@ -181,8 +181,14 @@ public final class AdsBeSanity {
         System.out.println("  3  Ingest content  application only");
         System.out.println("  4  All modes");
         System.out.println("  5  Search          every saved search on the imported application");
+        System.out.println("  Combine with commas. Example: 1,5 runs ingest data, then search.");
         String entered = ask("Choice [" + config.ingestionChoice + "]", config.ingestionChoice);
-        runChoice = normalizeChoice(entered);
+        try {
+            runChoice = normalizeChoice(entered);
+        } catch (IllegalArgumentException ex) {
+            System.err.println(ex.getMessage());
+            System.exit(2);
+        }
         if (wants("data")) {
             System.out.println("Ingest data uses Import_Application/Tpch.zip for the new application.");
             System.out.println("The same API runs table, then schema, then application.");
@@ -211,23 +217,68 @@ public final class AdsBeSanity {
 
     private static String normalizeChoice(String raw) {
         String value = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
-        if ("1".equals(value) || "data".equals(value) || "ingest data".equals(value)) {
-            return "data";
+        if (value.isEmpty() || "4".equals(value) || "all".equals(value) || "all modes".equals(value)) {
+            return "all";
         }
-        if ("2".equals(value) || "csv".equals(value) || "ingest csv".equals(value)) {
-            return "csv";
+        boolean data = false;
+        boolean csv = false;
+        boolean content = false;
+        boolean search = false;
+        for (String part : value.split("[,+]")) {
+            String token = part.trim();
+            if (token.isEmpty()) {
+                continue;
+            }
+            if ("1".equals(token) || "data".equals(token) || "ingest data".equals(token)) {
+                data = true;
+            } else if ("2".equals(token) || "csv".equals(token) || "ingest csv".equals(token)) {
+                csv = true;
+            } else if ("3".equals(token) || "content".equals(token) || "ingest content".equals(token)) {
+                content = true;
+            } else if ("5".equals(token) || "search".equals(token)) {
+                search = true;
+            } else if ("4".equals(token) || "all".equals(token) || "all modes".equals(token)) {
+                return "all";
+            } else {
+                throw new IllegalArgumentException(
+                        "ADS_INGESTION_CHOICE must be all, or a combination of data, csv, content, and search");
+            }
         }
-        if ("3".equals(value) || "content".equals(value) || "ingest content".equals(value)) {
-            return "content";
+        if (data && csv && content && search) {
+            return "all";
         }
-        if ("5".equals(value) || "search".equals(value)) {
-            return "search";
+        StringBuilder chosen = new StringBuilder();
+        appendMode(chosen, data, "data");
+        appendMode(chosen, csv, "csv");
+        appendMode(chosen, content, "content");
+        appendMode(chosen, search, "search");
+        if (chosen.length() == 0) {
+            throw new IllegalArgumentException(
+                    "ADS_INGESTION_CHOICE must be all, or a combination of data, csv, content, and search");
         }
-        return "all";
+        return chosen.toString();
+    }
+
+    private static void appendMode(StringBuilder chosen, boolean include, String name) {
+        if (!include) {
+            return;
+        }
+        if (chosen.length() > 0) {
+            chosen.append(',');
+        }
+        chosen.append(name);
     }
 
     private boolean wants(String mode) {
-        return "all".equals(runChoice) || runChoice.equals(mode);
+        if ("all".equals(runChoice)) {
+            return true;
+        }
+        for (String part : runChoice.split(",")) {
+            if (mode.equals(part)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String ask(String prompt, String fallback) {
@@ -1396,7 +1447,19 @@ public final class AdsBeSanity {
     }
 
     private Path suiteFile(String folder, String name) {
-        return Config.scriptDir().getParent().resolve(folder).resolve(name);
+        Path beside = Config.scriptDir().getParent().resolve(folder).resolve(name);
+        if (Files.isRegularFile(beside)) {
+            return beside;
+        }
+        Path saved = dataFile(folder, name);
+        if (Files.isRegularFile(saved)) {
+            return saved;
+        }
+        return beside;
+    }
+
+    private static Path dataFile(String folder, String name) {
+        return Path.of(System.getProperty("user.home"), "Documents", "Test_suite", folder, name);
     }
 
     private Path csvMetadata(String level) {
@@ -2104,7 +2167,12 @@ public final class AdsBeSanity {
             if (error != null) {
                 return error + " " + url;
             }
-            return status + " " + clip(body.replace('\n', ' '));
+            String flat = body.replace('\n', ' ').replace('\r', ' ');
+            Matcher title = Pattern.compile("(?i)<title>\\s*([^<]*?)\\s*</title>").matcher(flat);
+            if (title.find()) {
+                return status + " " + title.group(1);
+            }
+            return status + " " + clip(flat);
         }
     }
 
@@ -2254,7 +2322,7 @@ public final class AdsBeSanity {
         private static String usage() {
             return "java AdsBeSanity [--dry-run] [--skip-ingestion] [--skip-import] [--cleanup]\n"
                     + "The script asks for the ingestion mode before it calls the host.\n"
-                    + "ADS_INGESTION_CHOICE=all|data|csv|content|search   (used when the terminal cannot ask)\n"
+                    + "ADS_INGESTION_CHOICE=all|data|csv|content|search|data,search   (comma combines modes)\n"
                     + "A report is written to reports/ads-be-sanity-<timestamp>.txt\n"
                     + "ADS_HOST=ads-gcp.platform3solutions.com   (used when ADS_BASE_URL is empty)\n"
                     + "ADS_BASE_URL=https://ads-gcp.platform3solutions.com   (optional full URL)";
@@ -2379,24 +2447,24 @@ public final class AdsBeSanity {
             Map<String, String> screen = readScreenFile();
             String host = value(env, screen, "ADS_HOST", DEFAULT_HOST);
             String protocol = value(env, screen, "ADS_PROTOCOL", "https");
-            String base = value(env, screen, "ADS_BASE_URL", protocol + "://" + host);
-            if (base.endsWith("/")) {
-                base = base.substring(0, base.length() - 1);
-            }
+            String configured = value(env, screen, "ADS_BASE_URL", "");
+            String base = apiBase(protocol, host, configured);
             String level = value(env, screen, "ADS_INGESTION_LEVEL", "all").trim().toLowerCase(Locale.ROOT);
-            String choice = value(env, screen, "ADS_INGESTION_CHOICE", "all").trim().toLowerCase(Locale.ROOT);
-            if (!"all".equals(choice) && !"data".equals(choice) && !"csv".equals(choice)
-                    && !"content".equals(choice) && !"search".equals(choice)) {
-                throw new IllegalArgumentException("ADS_INGESTION_CHOICE must be all, data, csv, content, or search");
-            }
+            String choice = normalizeChoice(value(env, screen, "ADS_INGESTION_CHOICE", "all"));
             Path home = scriptDir();
             return new Config(
                     base,
                     value(env, screen, "ADS_USERNAME", ""),
                     value(env, screen, "ADS_PASSWORD", ""),
                     value(env, screen, "ADS_AUTH_TOKEN", ""),
-                    resolve(home, value(env, screen, "METADATA_JSON_PATH", "../Metadata_Upload/2000_Tables.json")),
-                    resolve(home, value(env, screen, "IMPORT_ZIP_PATH", "../Import_Application/Tpch.zip")),
+                    presentFile(
+                            resolve(home, value(env, screen, "METADATA_JSON_PATH", "../Metadata_Upload/2000_Tables.json")),
+                            "Metadata_Upload",
+                            "2000_Tables.json"),
+                    presentFile(
+                            resolve(home, value(env, screen, "IMPORT_ZIP_PATH", "../Import_Application/Tpch.zip")),
+                            "Import_Application",
+                            "Tpch.zip"),
                     resolve(home, value(env, screen, "ADS_CSV_PATH", "")),
                     value(env, screen, "ADS_GROUP_NAME", "ADP_GROUP_SUPER_ADMINISTRATOR"),
                     value(env, screen, "INGESTION_PROFILE_NAME", ""),
@@ -2525,6 +2593,48 @@ public final class AdsBeSanity {
             } catch (Exception ex) {
                 return Path.of(".");
             }
+        }
+
+        private static Path presentFile(Path resolved, String folder, String name) {
+            if (resolved != null && Files.isRegularFile(resolved)) {
+                return resolved;
+            }
+            Path saved = dataFile(folder, name);
+            if (Files.isRegularFile(saved)) {
+                return saved;
+            }
+            return resolved == null ? saved : resolved;
+        }
+
+        private static String apiBase(String protocol, String host, String configured) {
+            String raw = notBlank(configured) ? configured.trim() : joinHost(protocol, host);
+            int hash = raw.indexOf('#');
+            if (hash >= 0) {
+                raw = raw.substring(0, hash);
+            }
+            int query = raw.indexOf('?');
+            if (query >= 0) {
+                raw = raw.substring(0, query);
+            }
+            while (raw.endsWith("/")) {
+                raw = raw.substring(0, raw.length() - 1);
+            }
+            if (raw.toLowerCase(Locale.ROOT).endsWith("/login")) {
+                raw = raw.substring(0, raw.length() - "/login".length());
+            }
+            while (raw.endsWith("/")) {
+                raw = raw.substring(0, raw.length() - 1);
+            }
+            return raw;
+        }
+
+        private static String joinHost(String protocol, String host) {
+            String value = host == null ? "" : host.trim();
+            if (value.startsWith("http://") || value.startsWith("https://")) {
+                return value;
+            }
+            String scheme = blank(protocol) ? "https" : protocol.trim();
+            return scheme + "://" + value;
         }
 
         private static int parseInt(String raw, int fallback) {

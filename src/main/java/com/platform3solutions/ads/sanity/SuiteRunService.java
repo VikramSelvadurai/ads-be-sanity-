@@ -53,6 +53,10 @@ public class SuiteRunService implements DisposableBean {
 
     public Map<String, Object> start(RunRequest request) {
         String choice = normalizeChoice(request == null ? null : request.choice);
+        if (choice == null) {
+            throw new IllegalArgumentException(
+                    "Select at least one mode: data, csv, content, or search");
+        }
         synchronized (gate) {
             if (current != null && current.running) {
                 throw new IllegalStateException("A run is already in progress");
@@ -210,7 +214,7 @@ public class SuiteRunService implements DisposableBean {
         StringBuilder body = new StringBuilder();
         line(body, "ADS_HOST", text(safe.host, "ads-gcp.platform3solutions.com"));
         if (!blank(safe.baseUrl)) {
-            line(body, "ADS_BASE_URL", safe.baseUrl.trim());
+            line(body, "ADS_BASE_URL", apiRoot(safe.baseUrl));
         }
         line(body, "ADS_USERNAME", text(safe.username, ""));
         if (!blank(safe.password)) {
@@ -234,6 +238,28 @@ public class SuiteRunService implements DisposableBean {
         return file;
     }
 
+    private static String apiRoot(String raw) {
+        String value = raw == null ? "" : raw.trim();
+        int hash = value.indexOf('#');
+        if (hash >= 0) {
+            value = value.substring(0, hash);
+        }
+        int query = value.indexOf('?');
+        if (query >= 0) {
+            value = value.substring(0, query);
+        }
+        while (value.endsWith("/")) {
+            value = value.substring(0, value.length() - 1);
+        }
+        if (value.toLowerCase(Locale.ROOT).endsWith("/login")) {
+            value = value.substring(0, value.length() - "/login".length());
+        }
+        while (value.endsWith("/")) {
+            value = value.substring(0, value.length() - 1);
+        }
+        return value;
+    }
+
     private static void line(StringBuilder body, String key, String value) {
         String safe = value == null ? "" : value.replace("\r", "").replace("\n", "");
         body.append(key).append('=').append(safe).append('\n');
@@ -255,19 +281,57 @@ public class SuiteRunService implements DisposableBean {
 
     private static String normalizeChoice(String raw) {
         String value = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
-        if ("1".equals(value) || "data".equals(value)) {
-            return "data";
+        if (value.isEmpty()) {
+            return null;
         }
-        if ("2".equals(value) || "csv".equals(value)) {
-            return "csv";
+        if ("4".equals(value) || "all".equals(value)) {
+            return "all";
         }
-        if ("3".equals(value) || "content".equals(value)) {
-            return "content";
+        boolean data = false;
+        boolean csv = false;
+        boolean content = false;
+        boolean search = false;
+        for (String part : value.split("[,+]")) {
+            String token = part.trim();
+            if (token.isEmpty()) {
+                continue;
+            }
+            if ("1".equals(token) || "data".equals(token)) {
+                data = true;
+            } else if ("2".equals(token) || "csv".equals(token)) {
+                csv = true;
+            } else if ("3".equals(token) || "content".equals(token)) {
+                content = true;
+            } else if ("5".equals(token) || "search".equals(token)) {
+                search = true;
+            } else if ("4".equals(token) || "all".equals(token)) {
+                return "all";
+            } else {
+                return null;
+            }
         }
-        if ("5".equals(value) || "search".equals(value)) {
-            return "search";
+        if (!data && !csv && !content && !search) {
+            return null;
         }
-        return "all";
+        if (data && csv && content && search) {
+            return "all";
+        }
+        StringBuilder chosen = new StringBuilder();
+        appendMode(chosen, data, "data");
+        appendMode(chosen, csv, "csv");
+        appendMode(chosen, content, "content");
+        appendMode(chosen, search, "search");
+        return chosen.toString();
+    }
+
+    private static void appendMode(StringBuilder chosen, boolean include, String name) {
+        if (!include) {
+            return;
+        }
+        if (chosen.length() > 0) {
+            chosen.append(',');
+        }
+        chosen.append(name);
     }
 
     private static Path javaBinary(String name) {

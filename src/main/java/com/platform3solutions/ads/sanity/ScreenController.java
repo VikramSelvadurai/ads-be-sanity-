@@ -28,6 +28,8 @@ public class ScreenController {
     public ResponseEntity<Map<String, Object>> start(@RequestBody RunRequest request) {
         try {
             return ResponseEntity.accepted().body(runs.start(request));
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest().body(Map.of("running", false, "message", ex.getMessage()));
         } catch (IllegalStateException ex) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(Map.of("running", true, "message", ex.getMessage()));

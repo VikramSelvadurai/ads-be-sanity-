@@ -60,7 +60,7 @@ Then open `http://127.0.0.1:8090`. The page binds to this machine only.
 
 The script builds `build/libs/ads-be-sanity-screen.jar` and starts that jar with `java`. The page stays up after Gradle exits. A Gradle message such as `Did not receive connection preamble` is the build daemon seeing a stray local connection. It is not a failed sanity run, and it is not the page on port 8090.
 
-The form asks for the host, username, password, profile name, group name, ingestion mode, and the data schema, table, and source path. It also has dry-run, skip-ingestion, skip-import, and cleanup. Leave the password blank to use `ads-be-sanity.env`. The page never shows the saved password.
+The form asks for the host, username, password, profile name, group name, and the data schema, table, and source path. Mode is a multiselect: data, csv, content, and search can be chosen together. Selected modes run in that order. It also has dry-run, skip-ingestion, skip-import, and cleanup. Leave the password blank to use `ads-be-sanity.env`. The page never shows the saved password.
 
 One run at a time. The page shows the script output and the pass, fail, and skipped counts. The report is still `reports/ads-be-sanity-<timestamp>.txt`.
 
@@ -107,7 +107,7 @@ Exit codes:
 |---|---|
 | 0 | Every case passed or was skipped |
 | 1 | One or more cases failed |
-| 2 | Unknown argument, or `ADS_INGESTION_CHOICE` is not `all`, `data`, `csv`, `content`, or `search` |
+| 2 | Unknown argument, or `ADS_INGESTION_CHOICE` is not `all` or a combination of `data`, `csv`, `content`, and `search` |
 
 ## Command options
 
@@ -185,7 +185,7 @@ Flags combine. Each one only changes its own step.
 |---|---|---|
 | `ADS_HOST` | `ads-gcp.platform3solutions.com` | Host name used when `ADS_BASE_URL` is empty |
 | `ADS_PROTOCOL` | `https` | Scheme used with `ADS_HOST` |
-| `ADS_BASE_URL` | `https://<ADS_HOST>` | Full base URL. When set, host and protocol are not used |
+| `ADS_BASE_URL` | `https://<ADS_HOST>` | API root. When set, host and protocol are not used. A pasted `/login` page is removed, so `https://host/login` calls `https://host/v1/...` |
 
 ### Ingestion mode
 
@@ -198,6 +198,7 @@ When the terminal can ask, the script prints the choices and waits. Press Enter 
 | `3` or `content` | Ingest content: application only. |
 | `4` or `all` | Data, then csv, then content, then search. This is the default. |
 | `5` or `search` | Import `Tpch.zip` when this run has not already imported it, find that application id, list every saved search, then execute each one. |
+| `data,search` and other comma lists | The named modes, in this order: data, csv, content, then search. `1,5` is the same as `data,search`. |
 
 | Mode | Level | Folder | Upload file | Metadata |
 |---|---|---|---|---|
@@ -210,7 +211,7 @@ CSV and content call `POST /v1/job-service/system-management/job/trigger` with `
 
 Ingest data calls pre-validation, then the same trigger, with mode `INGEST_SOURCE`. Table and schema require the path and schema you entered. Table also requires the table name. `isTableLevel` is true only for table.
 
-`ADS_INGESTION_CHOICE` must be `all`, `data`, `csv`, `content`, or `search`. Any other value stops the run with exit code 2.
+`ADS_INGESTION_CHOICE` must be `all`, or one or more of `data`, `csv`, `content`, and `search` separated by commas. Any other value stops the run with exit code 2.
 
 Search calls `GET /v1/core-system/application/id/by-name` for the imported application, then `GET /v1/search-service/application/advance-search/{applicationId}/filter`. Each saved search is posted to `/v1/search-service/application/search/query/{searchId}/{searchType}/execute?page=1&size=10` with form field `request` `{"payload":{"C_ADDRESS":""}}`. The same payload is then scheduled with `POST /v1/search-service/application/background-search/save`. The background job is done when its status is `COMPLETED`. The script then reads `view-search-result` and posts the result URL. A normal search waits up to `ADS_SEARCH_TIMEOUT_SECONDS` (300). A background search waits up to `ADS_SEARCH_BK_TIMEOUT_SECONDS` (900). `--skip-import` leaves search without an application id, so those cases fail.
 
@@ -235,9 +236,9 @@ Terminal job statuses that fail the case are `FAILED`, `CANCELLED`, `STOPPED`, `
 
 ### Files
 
-Data import uses `IMPORT_ZIP_PATH`. The default is `../Import_Application/Tpch.zip`. The import step fails when that file is missing.
+Data import uses `IMPORT_ZIP_PATH`. The default is `../Import_Application/Tpch.zip`. When that path is missing, the script uses `Documents/Test_suite/Import_Application/Tpch.zip`. The import step fails when neither file exists.
 
-CSV, content, and the two metadata-upload cases use fixed files next to this folder, under `/home/vikram.s/Documents/Test_suite`. `METADATA_JSON_PATH` and `ADS_CSV_PATH` are printed in the report. They are not the files those cases upload.
+CSV, content, and the two metadata-upload cases use the folders beside this project when those folders exist, and otherwise the same folders under `/home/vikram.s/Documents/Test_suite`. `METADATA_JSON_PATH` and `ADS_CSV_PATH` are printed in the report. They are not the files those cases upload.
 
 `./run.sh` changes to this folder first. A relative `IMPORT_ZIP_PATH` is resolved from this folder when the file is not in the current directory.
 
