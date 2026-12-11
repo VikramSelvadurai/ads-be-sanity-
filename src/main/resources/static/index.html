@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>ADS sanity</title>
+  <style>
+    body { font-family: sans-serif; max-width: 820px; margin: 24px auto; padding: 0 16px; color: #1c1c1c; }
+    h1 { font-size: 1.4rem; margin-bottom: 0.2rem; }
+    p { line-height: 1.4; }
+    fieldset { border: 1px solid #ccc; margin: 16px 0; padding: 12px 16px 16px; }
+    legend { font-weight: 700; }
+    label { display: block; margin-top: 12px; font-weight: 600; }
+    input, select { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 8px; }
+    .checks label { font-weight: 400; }
+    .checks input { width: auto; margin-right: 8px; }
+    button { margin-top: 8px; padding: 10px 16px; }
+    pre { background: #f4f4f4; padding: 12px; white-space: pre-wrap; max-height: 440px; overflow: auto; }
+    .note { color: #333; }
+  </style>
+</head>
+<body>
+  <h1>ADS backend sanity</h1>
+  <p class="note">Fill the inputs, then start the suite. Metadata upload always uses both <code>Metadata_Upload</code> and <code>Multi_schmea_metadata_Upload</code>. CSV and content use the fixed files under Test_suite. A live run calls the host and creates applications.</p>
+  <form id="run-form">
+    <fieldset>
+      <legend>Host and sign-in</legend>
+      <label>Host <input id="host" name="host" required></label>
+      <label>Base URL <span class="note">(optional, overrides the host)</span> <input id="baseUrl" name="baseUrl"></label>
+      <label>Username <input id="username" name="username" autocomplete="username"></label>
+      <label>Password <span id="password-hint" class="note">(leave blank to use ads-be-sanity.env)</span> <input id="password" name="password" type="password" autocomplete="current-password"></label>
+      <label>Profile name <input id="profileName" name="profileName" required></label>
+      <label>Group name <input id="groupName" name="groupName" required></label>
+    </fieldset>
+    <fieldset>
+      <legend>Ingestion</legend>
+      <label>Mode
+        <select id="choice" name="choice">
+          <option value="all">All: data, then csv, then content, then search</option>
+          <option value="data">Ingest data: table, schema, application</option>
+          <option value="csv">Ingest csv: table, schema, application</option>
+          <option value="content">Ingest content: application only</option>
+          <option value="search">Search: every saved search on the imported application</option>
+        </select>
+      </label>
+      <label>Schema <input id="schema" name="schema"></label>
+      <label>Table <span class="note">(required for data table level)</span> <input id="table" name="table"></label>
+      <label>Source path <input id="sourcePath" name="sourcePath"></label>
+    </fieldset>
+    <fieldset class="checks">
+      <legend>Run options</legend>
+      <label><input id="dryRun" name="dryRun" type="checkbox"> Dry run. Print the calls and do not contact the host.</label>
+      <label><input id="skipIngestion" name="skipIngestion" type="checkbox"> Skip ingestion triggers. Metadata upload still runs.</label>
+      <label><input id="skipImport" name="skipImport" type="checkbox"> Skip the data import and the three data ingest cases.</label>
+      <label><input id="cleanup" name="cleanup" type="checkbox"> Delete applications this run creates. The imported application stays.</label>
+    </fieldset>
+    <button id="start" type="submit">Start</button>
+  </form>
+  <h2>Run</h2>
+  <p id="status">No run yet.</p>
+  <pre id="log"></pre>
+  <script>
+    const fields = ["host", "baseUrl", "username", "profileName", "groupName", "choice", "schema", "table", "sourcePath"];
+
+    function text(id) {
+      return document.getElementById(id).value;
+    }
+
+    function payload() {
+      return {
+        host: text("host"),
+        baseUrl: text("baseUrl"),
+        username: text("username"),
+        password: document.getElementById("password").value,
+        profileName: text("profileName"),
+        groupName: text("groupName"),
+        choice: text("choice"),
+        schema: text("schema"),
+        table: text("table"),
+        sourcePath: text("sourcePath"),
+        dryRun: document.getElementById("dryRun").checked,
+        skipIngestion: document.getElementById("skipIngestion").checked,
+        skipImport: document.getElementById("skipImport").checked,
+        cleanup: document.getElementById("cleanup").checked
+      };
+    }
+
+    async function loadDefaults() {
+      const response = await fetch("/api/defaults");
+      if (!response.ok) {
+        return;
+      }
+      const data = await response.json();
+      fields.forEach(function (id) {
+        if (data[id]) {
+          document.getElementById(id).value = data[id];
+        }
+      });
+      if (data.passwordSet === "true") {
+        document.getElementById("password-hint").textContent = "(leave blank to use the saved env password)";
+      }
+    }
+
+    async function refresh() {
+      const response = await fetch("/api/runs/current");
+      if (!response.ok) {
+        return;
+      }
+      const data = await response.json();
+      const status = document.getElementById("status");
+      if (!data.startedAt) {
+        status.textContent = "No run yet.";
+        return;
+      }
+      if (data.running) {
+        status.textContent = "Running " + data.choice + " since " + data.startedAt;
+      } else {
+        const outcome = data.exitCode === 0 ? "Passed" : "Finished with exit " + data.exitCode;
+        status.textContent = outcome + (data.summary ? ". " + data.summary : "");
+      }
+      document.getElementById("log").textContent = data.log || "";
+      document.getElementById("start").disabled = !!data.running;
+      if (data.running) {
+        setTimeout(refresh, 2000);
+      }
+    }
+
+    document.getElementById("run-form").addEventListener("submit", async function (event) {
+      event.preventDefault();
+      document.getElementById("start").disabled = true;
+      document.getElementById("status").textContent = "Starting...";
+      const response = await fetch("/api/runs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload())
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        document.getElementById("status").textContent = data.message || "Could not start";
+        document.getElementById("start").disabled = false;
+        return;
+      }
+      document.getElementById("password").value = "";
+      refresh();
+    });
+
+    loadDefaults().then(refresh);
+  </script>
+</body>
+</html>

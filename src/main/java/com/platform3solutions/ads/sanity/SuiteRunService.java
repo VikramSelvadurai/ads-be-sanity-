@@ -1,0 +1,315 @@
+package com.platform3solutions.ads.sanity;
+
+import org.springframework.beans.factory.DisposableBean;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+@Service
+public class SuiteRunService implements DisposableBean {
+
+    private final Path suiteHome;
+    private final ExecutorService workers = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "ads-be-sanity-run");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final Object gate = new Object();
+    private Run current;
+    private Process runningProcess;
+
+    public SuiteRunService(@Value("${sanity.home:}") String configuredHome) {
+        if (configuredHome != null && !configuredHome.trim().isEmpty()) {
+            this.suiteHome = Path.of(configuredHome.trim()).toAbsolutePath().normalize();
+        } else {
+            this.suiteHome = Path.of("").toAbsolutePath().normalize();
+        }
+    }
+
+    public Path suiteHome() {
+        return suiteHome;
+    }
+
+    public Map<String, String> defaults() {
+        return DefaultsReader.read(suiteHome);
+    }
+
+    public Map<String, Object> start(RunRequest request) {
+        String choice = normalizeChoice(request == null ? null : request.choice);
+        synchronized (gate) {
+            if (current != null && current.running) {
+                throw new IllegalStateException("A run is already in progress");
+            }
+            Run run = new Run(choice);
+            current = run;
+            workers.submit(() -> execute(run, request, choice));
+            return status();
+        }
+    }
+
+    public Map<String, Object> status() {
+        synchronized (gate) {
+            Map<String, Object> body = new LinkedHashMap<String, Object>();
+            if (current == null) {
+                body.put("running", false);
+                return body;
+            }
+            body.put("running", current.running);
+            body.put("choice", current.choice);
+            body.put("startedAt", current.startedAt);
+            body.put("exitCode", current.exitCode);
+            body.put("summary", current.summary);
+            body.put("reportPath", current.reportPath);
+            body.put("log", current.log.toString());
+            return body;
+        }
+    }
+
+    public String reportText() throws IOException {
+        String path;
+        synchronized (gate) {
+            path = current == null ? null : current.reportPath;
+        }
+        if (path == null || path.isEmpty()) {
+            return "";
+        }
+        Path report = Path.of(path).toAbsolutePath().normalize();
+        Path reports = suiteHome.resolve("reports").toAbsolutePath().normalize();
+        if (!report.startsWith(reports) || !Files.isRegularFile(report)) {
+            return "";
+        }
+        return Files.readString(report, StandardCharsets.UTF_8);
+    }
+
+    private void execute(Run run, RunRequest request, String choice) {
+        Path screenFile = null;
+        try {
+            if (!Files.isRegularFile(suiteHome.resolve("AdsBeSanity.java"))) {
+                finish(run, 2, "AdsBeSanity.java was not found in " + suiteHome);
+                return;
+            }
+            screenFile = writeScreenFile(request, choice);
+            String compile = compileSuite();
+            if (compile != null) {
+                finish(run, 2, compile);
+                return;
+            }
+            List<String> command = new ArrayList<String>();
+            command.add(javaBinary("java").toString());
+            command.add("AdsBeSanity");
+            if (request != null && request.dryRun) {
+                command.add("--dry-run");
+            }
+            if (request != null && request.skipIngestion) {
+                command.add("--skip-ingestion");
+            }
+            if (request != null && request.skipImport) {
+                command.add("--skip-import");
+            }
+            if (request != null && request.cleanup) {
+                command.add("--cleanup");
+            }
+            ProcessBuilder builder = new ProcessBuilder(command);
+            builder.directory(suiteHome.toFile());
+            builder.redirectErrorStream(true);
+            builder.environment().put("ADS_SCREEN_INPUT", screenFile.toString());
+            if (request == null || blank(request.baseUrl)) {
+                builder.environment().remove("ADS_BASE_URL");
+            }
+            Process process = builder.start();
+            synchronized (gate) {
+                runningProcess = process;
+            }
+            Thread reader = new Thread(() -> readOutput(run, process), "ads-be-sanity-log");
+            reader.setDaemon(true);
+            reader.start();
+            int code = process.waitFor();
+            reader.join(5000);
+            synchronized (gate) {
+                run.exitCode = code;
+                run.running = false;
+                runningProcess = null;
+            }
+        } catch (Exception ex) {
+            finish(run, 2, ex.getMessage() == null ? ex.toString() : ex.getMessage());
+        } finally {
+            if (screenFile != null) {
+                try {
+                    Files.deleteIfExists(screenFile);
+                } catch (IOException ignored) {
+                    // The next run writes a new file. This copy is removed when the process can.
+                }
+            }
+        }
+    }
+
+    private void readOutput(Run run, Process process) {
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                synchronized (gate) {
+                    if (run.log.length() > 0) {
+                        run.log.append('\n');
+                    }
+                    run.log.append(line);
+                    if (run.log.length() > 20000) {
+                        run.log.delete(0, run.log.length() - 16000);
+                    }
+                    if (line.startsWith("Report ")) {
+                        run.reportPath = line.substring("Report ".length()).trim();
+                    }
+                    if (line.contains(" passed, ") && line.contains(" failed, ")) {
+                        run.summary = line.trim();
+                    }
+                }
+            }
+        } catch (IOException ex) {
+            synchronized (gate) {
+                run.log.append("\nlog read failed");
+            }
+        }
+    }
+
+    private String compileSuite() throws IOException, InterruptedException {
+        Process compile = new ProcessBuilder(
+                javaBinary("javac").toString(),
+                "-encoding",
+                "UTF-8",
+                "AdsBeSanity.java")
+                .directory(suiteHome.toFile())
+                .redirectErrorStream(true)
+                .start();
+        String output = new String(compile.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        int code = compile.waitFor();
+        if (code == 0) {
+            return null;
+        }
+        return "javac failed\n" + output;
+    }
+
+    private Path writeScreenFile(RunRequest request, String choice) throws IOException {
+        RunRequest safe = request == null ? new RunRequest() : request;
+        StringBuilder body = new StringBuilder();
+        line(body, "ADS_HOST", text(safe.host, "ads-gcp.platform3solutions.com"));
+        if (!blank(safe.baseUrl)) {
+            line(body, "ADS_BASE_URL", safe.baseUrl.trim());
+        }
+        line(body, "ADS_USERNAME", text(safe.username, ""));
+        if (!blank(safe.password)) {
+            line(body, "ADS_PASSWORD", safe.password);
+        }
+        line(body, "INGESTION_PROFILE_NAME", text(safe.profileName, ""));
+        line(body, "ADS_GROUP_NAME", text(safe.groupName, "ADP_GROUP_SUPER_ADMINISTRATOR"));
+        line(body, "ADS_INGESTION_CHOICE", choice);
+        line(body, "ADS_SCHEMA", text(safe.schema, ""));
+        line(body, "ADS_TABLE", text(safe.table, ""));
+        line(body, "ADS_SOURCE_PATH", text(safe.sourcePath, ""));
+        Path file = Files.createTempFile("ads-be-sanity-screen-", ".env");
+        Files.writeString(file, body.toString(), StandardCharsets.UTF_8);
+        try {
+            Files.setPosixFilePermissions(file, EnumSet.of(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE));
+        } catch (UnsupportedOperationException ignored) {
+            // Non-posix filesystems keep the temp directory default.
+        }
+        return file;
+    }
+
+    private static void line(StringBuilder body, String key, String value) {
+        String safe = value == null ? "" : value.replace("\r", "").replace("\n", "");
+        body.append(key).append('=').append(safe).append('\n');
+    }
+
+    private void finish(Run run, int code, String message) {
+        synchronized (gate) {
+            if (message != null && !message.isEmpty()) {
+                if (run.log.length() > 0) {
+                    run.log.append('\n');
+                }
+                run.log.append(message);
+            }
+            run.exitCode = code;
+            run.running = false;
+            runningProcess = null;
+        }
+    }
+
+    private static String normalizeChoice(String raw) {
+        String value = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        if ("1".equals(value) || "data".equals(value)) {
+            return "data";
+        }
+        if ("2".equals(value) || "csv".equals(value)) {
+            return "csv";
+        }
+        if ("3".equals(value) || "content".equals(value)) {
+            return "content";
+        }
+        if ("5".equals(value) || "search".equals(value)) {
+            return "search";
+        }
+        return "all";
+    }
+
+    private static Path javaBinary(String name) {
+        Path binary = Path.of(System.getProperty("java.home"), "bin", name);
+        if (Files.isExecutable(binary)) {
+            return binary;
+        }
+        return Path.of(name);
+    }
+
+    private static String text(String value, String fallback) {
+        if (value == null || value.trim().isEmpty()) {
+            return fallback;
+        }
+        return value.trim();
+    }
+
+    private static boolean blank(String value) {
+        return value == null || value.trim().isEmpty();
+    }
+
+    @Override
+    public void destroy() {
+        synchronized (gate) {
+            if (runningProcess != null) {
+                runningProcess.destroy();
+            }
+        }
+        workers.shutdownNow();
+    }
+
+    private static final class Run {
+        private final String choice;
+        private final String startedAt = Instant.now().toString();
+        private final StringBuilder log = new StringBuilder();
+        private volatile boolean running = true;
+        private volatile Integer exitCode;
+        private volatile String summary = "";
+        private volatile String reportPath = "";
+
+        private Run(String choice) {
+            this.choice = choice;
+        }
+    }
+}
