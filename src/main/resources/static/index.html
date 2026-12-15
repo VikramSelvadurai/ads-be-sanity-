@@ -10,13 +10,18 @@
     fieldset { border: 1px solid #ccc; margin: 16px 0; padding: 12px 16px 16px; }
     legend { font-weight: 700; }
     label { display: block; margin-top: 12px; font-weight: 600; }
-    input, select { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 8px; }
-    select[multiple] { height: auto; }
+    input { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 8px; }
+    .checks p { font-weight: 600; margin: 12px 0 0; }
     .checks label { font-weight: 400; }
     .checks input { width: auto; margin-right: 8px; }
     button { margin-top: 8px; padding: 10px 16px; }
+    .file-row { display: flex; align-items: center; gap: 8px; }
+    .file-row input { width: auto; flex: 1; }
+    #clear-metadata { width: 36px; height: 36px; margin-top: 4px; padding: 0; font-size: 1.25rem; line-height: 1; }
+    #clear-metadata[hidden] { display: none; }
     pre { background: #f4f4f4; padding: 12px; white-space: pre-wrap; max-height: 440px; overflow: auto; }
     .note { color: #333; }
+    fieldset:disabled { opacity: 0.5; }
   </style>
 </head>
 <body>
@@ -32,27 +37,37 @@
       <label>Profile name <input id="profileName" name="profileName" required></label>
       <label>Group name <input id="groupName" name="groupName" required></label>
     </fieldset>
-    <fieldset>
-      <legend>Ingestion</legend>
-      <label>Mode <span class="note">(select one or more; click a row to add or remove it)</span>
-        <select id="choice" multiple size="4">
-          <option value="data" selected>Ingest data: table, schema, application</option>
-          <option value="csv" selected>Ingest csv: table, schema, application</option>
-          <option value="content" selected>Ingest content: application only</option>
-          <option value="search" selected>Search: every saved search on the imported application</option>
-        </select>
+    <fieldset class="checks">
+      <legend>Run options <span class="note">(select one)</span></legend>
+      <label><input type="radio" name="runPlan" value="create-metadata"> Application creation + metadata upload</label>
+      <label><input type="radio" name="runPlan" value="create-metadata-ingest" checked> Application creation + metadata upload + Ingestion</label>
+      <label><input type="radio" name="runPlan" value="create-metadata-ingest-search"> Application creation + metadata upload + Ingestion + Search creation</label>
+      <label><input type="radio" name="runPlan" value="create-metadata-ingest-search-retention"> Application creation + metadata upload + Ingestion + Search creation + Apply retention</label>
+      <label><input type="radio" name="runPlan" value="create-metadata-ingest-search-retention-purge"> Application creation + metadata upload + Ingestion + Search creation + Apply retention + Create purge dispose policy + Dispose purge</label>
+      <label><input type="radio" name="runPlan" value="import-ingest-retention"> Application import (with metadata and Search TPCH) + Ingestion + Apply retention</label>
+      <label><input type="radio" name="runPlan" value="import-ingest-retention-purge"> Application import (with metadata and Search TPCH) + Ingestion + Apply retention + Create purge dispose policy + Dispose purge</label>
+    </fieldset>
+    <fieldset id="metadata-upload">
+      <legend>Metadata</legend>
+      <label>Metadata file <span class="note">(json or zip for application creation. Leave empty to use Metadata_Upload/tpch.json. Application import keeps Tpch.zip and does not use this file.)</span>
+        <span class="file-row">
+          <input id="metadataFile" name="metadataFile" type="file" accept=".json,.zip,application/json,application/zip">
+          <button type="button" id="clear-metadata" hidden aria-label="Remove metadata file" title="Remove metadata file">×</button>
+        </span>
       </label>
-      <p class="note">Selected modes run in this order: data, csv, content, then search.</p>
+    </fieldset>
+    <fieldset id="ingestion">
+      <legend>Ingestion</legend>
+      <div class="checks" id="modes">
+        <p>Mode <span class="note">(select one)</span></p>
+        <label><input type="radio" name="ingestMode" value="data" checked> Ingest data: table, schema, application</label>
+        <label><input type="radio" name="ingestMode" value="csv"> Ingest csv: table, schema, application</label>
+        <label><input type="radio" name="ingestMode" value="content"> Ingest content: application only</label>
+      </div>
+      <p class="note">Select one. Application import runs every saved search on the imported application.</p>
       <label>Schema <input id="schema" name="schema"></label>
       <label>Table <span class="note">(a name here runs table level; leave empty for schema level)</span> <input id="table" name="table"></label>
       <label>Source path <input id="sourcePath" name="sourcePath"></label>
-    </fieldset>
-    <fieldset class="checks">
-      <legend>Run options</legend>
-      <label><input id="dryRun" name="dryRun" type="checkbox"> Dry run. Print the calls and do not contact the host.</label>
-      <label><input id="skipIngestion" name="skipIngestion" type="checkbox"> Skip ingestion triggers. Metadata upload still runs.</label>
-      <label><input id="skipImport" name="skipImport" type="checkbox"> Skip the application import. Create, metadata upload, and ingestion still run.</label>
-      <label><input id="cleanup" name="cleanup" type="checkbox"> Delete applications this run creates. The imported application stays.</label>
     </fieldset>
     <button id="start" type="submit">Start</button>
   </form>
@@ -61,32 +76,50 @@
   <pre id="log"></pre>
   <script>
     const fields = ["host", "baseUrl", "username", "profileName", "groupName", "schema", "table", "sourcePath"];
-    const modeOrder = ["data", "csv", "content", "search"];
+    const modeOrder = ["data", "csv", "content"];
 
     function text(id) {
       return document.getElementById(id).value;
     }
 
+    function modeBox(value) {
+      return document.querySelector('#modes input[value="' + value + '"]');
+    }
+
+    function selectedPlan() {
+      const picked = document.querySelector('input[name="runPlan"]:checked');
+      return picked ? picked.value : "";
+    }
+
+    function syncPlanFields() {
+      const plan = selectedPlan();
+      document.getElementById("ingestion").disabled = plan === "create-metadata";
+      document.getElementById("metadata-upload").disabled = plan.indexOf("import-") === 0;
+    }
+
     function selectedChoice() {
-      const select = document.getElementById("choice");
-      const chosen = modeOrder.filter(function (value) {
-        return select.querySelector('option[value="' + value + '"]').selected;
-      });
-      if (chosen.length === modeOrder.length) {
-        return "all";
-      }
-      return chosen.join(",");
+      const picked = document.querySelector('#modes input[name="ingestMode"]:checked');
+      return picked ? picked.value : "";
     }
 
     function applyChoice(raw) {
-      const aliases = { "1": "data", "2": "csv", "3": "content", "4": "all", "5": "search" };
-      const tokens = (raw || "all").trim().toLowerCase().split(/[,+]/).map(function (part) {
+      const aliases = { "1": "data", "2": "csv", "3": "content", "4": "data", "5": "data", "all": "data", "search": "data" };
+      const tokens = (raw || "data").trim().toLowerCase().split(/[,+]/).map(function (part) {
         const token = part.trim();
         return aliases[token] || token;
       });
-      const all = tokens.indexOf("all") >= 0;
-      Array.from(document.getElementById("choice").options).forEach(function (option) {
-        option.selected = all || tokens.indexOf(option.value) >= 0;
+      let pick = "data";
+      for (let index = 0; index < modeOrder.length; index++) {
+        if (tokens.indexOf(modeOrder[index]) >= 0) {
+          pick = modeOrder[index];
+          break;
+        }
+      }
+      modeOrder.forEach(function (value) {
+        const box = modeBox(value);
+        if (box) {
+          box.checked = box.value === pick;
+        }
       });
     }
 
@@ -118,10 +151,7 @@
         schema: text("schema"),
         table: text("table"),
         sourcePath: text("sourcePath"),
-        dryRun: document.getElementById("dryRun").checked,
-        skipIngestion: document.getElementById("skipIngestion").checked,
-        skipImport: document.getElementById("skipImport").checked,
-        cleanup: document.getElementById("cleanup").checked
+        runPlan: selectedPlan()
       };
     }
 
@@ -137,6 +167,7 @@
         }
       });
       applyChoice(data.choice);
+      syncPlanFields();
       if (data.passwordSet === "true") {
         document.getElementById("password-hint").textContent = "(type the plain password; it is Base64-encoded before sign-in. Leave blank to use the saved env password)";
       }
@@ -166,27 +197,36 @@
       }
     }
 
-    document.getElementById("choice").addEventListener("mousedown", function (event) {
-      if (event.target.tagName !== "OPTION") {
-        return;
-      }
-      event.preventDefault();
-      event.target.selected = !event.target.selected;
-      event.currentTarget.focus();
-    });
-
     document.getElementById("run-form").addEventListener("submit", async function (event) {
       event.preventDefault();
-      if (!selectedChoice()) {
-        document.getElementById("status").textContent = "Select at least one mode.";
+      if (!selectedPlan()) {
+        document.getElementById("status").textContent = "Select one run option.";
         return;
+      }
+      if (selectedPlan() !== "create-metadata" && !selectedChoice()) {
+        document.getElementById("status").textContent = "Select one ingestion mode.";
+        return;
+      }
+      const metadataInput = document.getElementById("metadataFile");
+      const metadata = metadataInput.files.length > 0 && selectedPlan().indexOf("import-") !== 0
+          ? metadataInput.files[0] : null;
+      if (metadata) {
+        const metadataName = metadata.name.toLowerCase();
+        if (!metadataName.endsWith(".json") && !metadataName.endsWith(".zip")) {
+          document.getElementById("status").textContent = "Metadata file must be a .json or .zip file.";
+          return;
+        }
       }
       document.getElementById("start").disabled = true;
       document.getElementById("status").textContent = "Starting...";
+      const body = new FormData();
+      body.append("request", new Blob([JSON.stringify(payload())], { type: "application/json" }));
+      if (metadata) {
+        body.append("metadata", metadata, metadata.name);
+      }
       const response = await fetch("/api/runs", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload())
+        body: body
       });
       const data = await response.json();
       if (!response.ok) {
@@ -198,7 +238,25 @@
       refresh();
     });
 
-    loadDefaults().then(refresh);
+    document.getElementById("metadataFile").addEventListener("change", function () {
+      const chosen = document.getElementById("metadataFile").files.length > 0;
+      document.getElementById("clear-metadata").hidden = !chosen;
+    });
+
+    document.getElementById("clear-metadata").addEventListener("click", function () {
+      const input = document.getElementById("metadataFile");
+      input.value = "";
+      document.getElementById("clear-metadata").hidden = true;
+    });
+
+    document.querySelectorAll('input[name="runPlan"]').forEach(function (radio) {
+      radio.addEventListener("change", syncPlanFields);
+    });
+
+    loadDefaults().then(function () {
+      syncPlanFields();
+      return refresh();
+    });
   </script>
 </body>
 </html>

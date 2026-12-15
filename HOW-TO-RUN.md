@@ -60,7 +60,19 @@ Then open `http://127.0.0.1:8090`. The page binds to this machine only.
 
 The script builds `build/libs/ads-be-sanity-screen.jar` and starts that jar with `java`. The page stays up after Gradle exits. A Gradle message such as `Did not receive connection preamble` is the build daemon seeing a stray local connection. It is not a failed sanity run, and it is not the page on port 8090.
 
-The form asks for the host, username, password, profile name, group name, and the data schema, table, and source path. Mode is a multiselect: data, csv, content, and search can be chosen together. Selected modes run in that order. It also has dry-run, skip-ingestion, skip-import, and cleanup. Leave the password blank to use `ads-be-sanity.env`. The page never shows the saved password.
+The form asks for the host, username, password, profile name, group name, and the data schema, table, and source path. Ingestion mode is one choice: data, csv, or content. Run options is one choice. Leave the password blank to use `ads-be-sanity.env`. The page never shows the saved password.
+
+The run option selects the case:
+
+1. Application creation + metadata upload
+2. Application creation + metadata upload + Ingestion
+3. Application creation + metadata upload + Ingestion + Search creation
+4. Application creation + metadata upload + Ingestion + Search creation + Apply retention
+5. Application creation + metadata upload + Ingestion + Search creation + Apply retention + Create purge dispose policy + Dispose purge
+6. Application import (with metadata and Search TPCH) + Ingestion + Apply retention
+7. Application import (with metadata and Search TPCH) + Ingestion + Apply retention + Create purge dispose policy + Dispose purge
+
+The first choice, application creation plus metadata upload, disables the Ingestion section. The Metadata file is used for application creation. Leave it empty to use `Metadata_Upload/tpch.json`. An application import run keeps `Import_Application/Tpch.zip` and does not use the uploaded file; that field is disabled for the two import choices. When another choice includes ingestion, the one selected mode runs. The two application import choices also run every saved search on the imported application, once as a normal query and once as a background search. Search creation, apply retention, create purge dispose policy, and dispose purge are part of the later choices. The suite records those cases and does not call their APIs yet. `./run.sh` without `ADS_RUN_PLAN` still uses `--dry-run`, `--skip-ingestion`, `--skip-import`, and `--cleanup`.
 
 One run at a time. The page shows the script output and the pass, fail, and skipped counts. The report is still `reports/ads-be-sanity-<timestamp>.txt`.
 

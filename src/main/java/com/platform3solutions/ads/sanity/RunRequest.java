@@ -17,4 +17,5 @@ public class RunRequest {
     public boolean skipIngestion;
     public boolean skipImport;
     public boolean cleanup;
+    public String runPlan;
 }
