@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -263,6 +264,9 @@ public final class AdsBeSanity {
         if ("create-metadata-ingest-search-retention-purge".equals(plan)) {
             return "Application creation + metadata upload + Ingestion + Search creation + Apply retention + Create purge dispose policy + Dispose purge";
         }
+        if ("import-ingest".equals(plan)) {
+            return "Application import (with metadata and Search TPCH) + Ingestion";
+        }
         if ("import-ingest-retention".equals(plan)) {
             return "Application import (with metadata and Search TPCH) + Ingestion + Apply retention";
         }
@@ -282,6 +286,7 @@ public final class AdsBeSanity {
                 || "create-metadata-ingest-search".equals(value)
                 || "create-metadata-ingest-search-retention".equals(value)
                 || "create-metadata-ingest-search-retention-purge".equals(value)
+                || "import-ingest".equals(value)
                 || "import-ingest-retention".equals(value)
                 || "import-ingest-retention-purge".equals(value)) {
             return value;
@@ -289,8 +294,8 @@ public final class AdsBeSanity {
         throw new IllegalArgumentException(
                 "ADS_RUN_PLAN must be one of create-metadata, create-metadata-ingest, "
                         + "create-metadata-ingest-search, create-metadata-ingest-search-retention, "
-                        + "create-metadata-ingest-search-retention-purge, import-ingest-retention, "
-                        + "import-ingest-retention-purge");
+                        + "create-metadata-ingest-search-retention-purge, import-ingest, "
+                        + "import-ingest-retention, import-ingest-retention-purge");
     }
 
     private void chooseRun() {
@@ -856,7 +861,7 @@ public final class AdsBeSanity {
     }
 
     private boolean createNamed(String step, String namePrefix) {
-        applicationName = fitName(namePrefix + stamp());
+        applicationName = sanityApplicationName();
         String description = "Dev Sanity Test " + LocalDate.now(ZoneOffset.UTC);
         StringBuilder request = new StringBuilder();
         request.append("{");
@@ -1107,7 +1112,7 @@ public final class AdsBeSanity {
             record("importApplication", false, "ADS_GROUP_NAME is required (JSON array of group names)");
             return;
         }
-        String name = fitName("Imp" + stamp());
+        String name = sanityApplicationName();
         importedApplicationName = name;
         String jobName = fitName("ImpJob" + stamp());
         importJobName = jobName;
@@ -2289,6 +2294,15 @@ public final class AdsBeSanity {
 
     private static String query(String value) {
         return URLEncoder.encode(value == null ? "" : value, StandardCharsets.UTF_8);
+    }
+
+    private int applicationNameCount;
+
+    private String sanityApplicationName() {
+        LocalDateTime moment = LocalDateTime.now().plusSeconds(applicationNameCount);
+        applicationNameCount++;
+        String dated = "dev_sanity_" + moment.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH-mm-ss"));
+        return fitName(dated);
     }
 
     private static String fitName(String value) {
