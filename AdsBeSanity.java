@@ -54,6 +54,7 @@ import java.util.regex.Pattern;
  *   POST /v1/ingestion-system/ingestion/pre-validation
  *   POST /v1/job-service/system-management/job/trigger
  *   POST /v1/core-system/application/import
+ *   POST /v1/search-service/application/advance-search/import-search
  *   GET  /v1/job-service/status-monitoring/{id}
  *   DELETE /v1/core-system/application/{id}
  *
@@ -179,7 +180,8 @@ public final class AdsBeSanity {
         String plan = config.runPlan;
         runChoice = config.ingestionChoice;
         boolean ingest = plan.contains("ingest");
-        boolean search = plan.contains("search");
+        boolean searchImport = "create-metadata-search-import-ingest".equals(plan);
+        boolean search = plan.contains("search") && !searchImport;
         boolean retention = plan.contains("retention");
         boolean purge = plan.contains("purge");
         boolean create = plan.startsWith("create-");
@@ -204,7 +206,7 @@ public final class AdsBeSanity {
             return 1;
         }
         if (create) {
-            runCreatedDataIngestion(ingest && planRunsData());
+            runCreatedDataIngestion(ingest && planRunsData(), searchImport);
             if (ingest && wants("csv")) {
                 runCsvIngestion();
             }
@@ -255,6 +257,9 @@ public final class AdsBeSanity {
         if ("create-metadata-ingest".equals(plan)) {
             return "Application creation + metadata upload + Ingestion";
         }
+        if ("create-metadata-search-import-ingest".equals(plan)) {
+            return "Application creation + metadata upload + Search_Import + Ingestion";
+        }
         if ("create-metadata-ingest-search".equals(plan)) {
             return "Application creation + metadata upload + Ingestion + Search creation";
         }
@@ -283,6 +288,7 @@ public final class AdsBeSanity {
         }
         if ("create-metadata".equals(value)
                 || "create-metadata-ingest".equals(value)
+                || "create-metadata-search-import-ingest".equals(value)
                 || "create-metadata-ingest-search".equals(value)
                 || "create-metadata-ingest-search-retention".equals(value)
                 || "create-metadata-ingest-search-retention-purge".equals(value)
@@ -293,6 +299,7 @@ public final class AdsBeSanity {
         }
         throw new IllegalArgumentException(
                 "ADS_RUN_PLAN must be one of create-metadata, create-metadata-ingest, "
+                        + "create-metadata-search-import-ingest, "
                         + "create-metadata-ingest-search, create-metadata-ingest-search-retention, "
                         + "create-metadata-ingest-search-retention-purge, import-ingest, "
                         + "import-ingest-retention, import-ingest-retention-purge");
@@ -455,14 +462,21 @@ public final class AdsBeSanity {
     }
 
     private void runCreatedDataIngestion() {
-        runCreatedDataIngestion(true);
+        runCreatedDataIngestion(true, false);
     }
 
     private void runCreatedDataIngestion(boolean includeIngest) {
+        runCreatedDataIngestion(includeIngest, false);
+    }
+
+    private void runCreatedDataIngestion(boolean includeIngest, boolean importSearches) {
         List<String> levels = dataLevels();
         if (!createNamed("create_data", "Data")) {
             record("upload_data", false, "application was not created");
             record("wait_data", false, "application was not created");
+            if (importSearches) {
+                record("import_search", false, "application was not created");
+            }
             if (includeIngest) {
                 for (String level : levels) {
                     record("ingest_data_" + level, false, "application was not created");
@@ -474,6 +488,9 @@ public final class AdsBeSanity {
         String jobId = uploadMetadata("upload_data", metadataFile());
         if (jobId == null) {
             record("wait_data", false, "metadata upload was not accepted");
+            if (importSearches) {
+                record("import_search", false, "metadata upload was not accepted");
+            }
             if (includeIngest) {
                 for (String level : levels) {
                     record("ingest_data_" + level, false, "metadata upload was not accepted");
@@ -482,9 +499,20 @@ public final class AdsBeSanity {
             return;
         }
         if (!waitForBackgroundJob("wait_data", jobId)) {
+            if (importSearches) {
+                record("import_search", false, "metadata upload did not complete");
+            }
             if (includeIngest) {
                 for (String level : levels) {
                     record("ingest_data_" + level, false, "metadata upload did not complete");
+                }
+            }
+            return;
+        }
+        if (importSearches && !importAdvanceSearches()) {
+            if (includeIngest) {
+                for (String level : levels) {
+                    record("ingest_data_" + level, false, "search import did not complete");
                 }
             }
             return;
@@ -501,6 +529,64 @@ public final class AdsBeSanity {
         for (String level : levels) {
             ingestData("ingest_data_" + level, level, createdDataApplicationName);
         }
+    }
+
+    private boolean importAdvanceSearches() {
+        Path file = blank(config.searchImport) ? null : Path.of(config.searchImport);
+        if (file == null || !Files.isRegularFile(file)) {
+            record("import_search", false, "Search import file is missing");
+            return false;
+        }
+        if (blank(applicationId)) {
+            record("import_search", false, "application id is missing");
+            return false;
+        }
+        String contentType = file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip")
+                ? "application/zip"
+                : "application/octet-stream";
+        HttpResult result = multipart(
+                "POST",
+                "/v1/search-service/application/advance-search/import-search?applicationId=" + query(applicationId),
+                form().file("file", file, contentType));
+        if (config.dryRun) {
+            record("import_search", true, file.getFileName() + " dry-run");
+            return true;
+        }
+        if (!result.ok()) {
+            record("import_search", false, file.getFileName() + " " + result.summary());
+            return false;
+        }
+        boolean passed = true;
+        String detail = importReportDetail(result.body);
+        if (detail.startsWith("failed")) {
+            passed = false;
+            detail = detail.substring("failed ".length());
+        }
+        record("import_search", passed, detail);
+        return passed;
+    }
+
+    private static String importReportDetail(String body) {
+        List<String> rows = objectsWithField(body, "searchName");
+        if (rows.isEmpty()) {
+            return "failed response has no importReport";
+        }
+        int imported = 0;
+        List<String> failures = new ArrayList<String>();
+        for (String row : rows) {
+            String name = jsonField(row, "searchName");
+            String status = jsonField(row, "status");
+            String message = jsonField(row, "message");
+            if ("success".equalsIgnoreCase(status == null ? "" : status.trim())) {
+                imported++;
+            } else {
+                failures.add(show(name) + " " + show(status) + (blank(message) ? "" : " " + message));
+            }
+        }
+        if (failures.isEmpty()) {
+            return imported + " searches imported";
+        }
+        return "failed " + imported + " imported, " + failures.size() + " failed: " + clip(String.join("; ", failures));
     }
 
     private void runImportIngestion() {
@@ -2017,6 +2103,7 @@ public final class AdsBeSanity {
         inputLine(report, "RETENTION_POLICY_ID", show(config.retentionPolicyId));
         inputLine(report, "ADS_RUN_PLAN", show(config.runPlan));
         inputLine(report, "ADS_METADATA_UPLOAD", show(config.metadataUpload));
+        inputLine(report, "ADS_SEARCH_IMPORT", show(config.searchImport));
         inputLine(report, "--dry-run", Boolean.toString(config.dryRun));
         inputLine(report, "--skip-ingestion", Boolean.toString(config.skipIngestion));
         inputLine(report, "--skip-import", Boolean.toString(config.skipImport));
@@ -2111,6 +2198,11 @@ public final class AdsBeSanity {
         if (name.startsWith("upload_")) {
             return "application id=" + show(applicationId);
         }
+        if ("import_search".equals(name)) {
+            return "application id=" + show(applicationId)
+                    + ", file=" + show(config.searchImport)
+                    + ", POST /v1/search-service/application/advance-search/import-search";
+        }
         if (name.startsWith("wait_")) {
             return "ADS_IMPORT_TIMEOUT_SECONDS=" + config.importTimeoutSeconds
                     + ", ADS_IMPORT_POLL_SECONDS=" + config.importPollSeconds;
@@ -2181,6 +2273,9 @@ public final class AdsBeSanity {
         }
         if (name.startsWith("upload_")) {
             return "Upload metadata for the new application";
+        }
+        if ("import_search".equals(name)) {
+            return "Import advance searches from the uploaded zip";
         }
         if (name.startsWith("wait_")) {
             return "Wait until the metadata upload finishes";
@@ -2602,6 +2697,7 @@ public final class AdsBeSanity {
         private final int searchBackgroundTimeoutSeconds;
         private final String runPlan;
         private final String metadataUpload;
+        private final String searchImport;
 
         private Config(
                 String baseUrl,
@@ -2637,7 +2733,8 @@ public final class AdsBeSanity {
                 int searchTimeoutSeconds,
                 int searchBackgroundTimeoutSeconds,
                 String runPlan,
-                String metadataUpload) {
+                String metadataUpload,
+                String searchImport) {
             this.baseUrl = baseUrl;
             this.username = username;
             this.password = password;
@@ -2672,6 +2769,7 @@ public final class AdsBeSanity {
             this.searchBackgroundTimeoutSeconds = searchBackgroundTimeoutSeconds;
             this.runPlan = runPlan;
             this.metadataUpload = metadataUpload;
+            this.searchImport = searchImport;
         }
 
         private List<String> levels() {
@@ -2697,6 +2795,7 @@ public final class AdsBeSanity {
             String choice = normalizeChoice(value(env, screen, "ADS_INGESTION_CHOICE", "all"));
             String runPlan = normalizePlan(value(env, screen, "ADS_RUN_PLAN", ""));
             String metadataUpload = value(env, screen, "ADS_METADATA_UPLOAD", "");
+            String searchImport = value(env, screen, "ADS_SEARCH_IMPORT", "");
             Path home = scriptDir();
             return new Config(
                     base,
@@ -2738,7 +2837,8 @@ public final class AdsBeSanity {
                     parseInt(value(env, screen, "ADS_SEARCH_TIMEOUT_SECONDS", "300"), 300),
                     parseInt(value(env, screen, "ADS_SEARCH_BK_TIMEOUT_SECONDS", "900"), 900),
                     runPlan,
-                    metadataUpload);
+                    metadataUpload,
+                    searchImport);
         }
 
         private static Map<String, String> readScreenFile() {

@@ -52,7 +52,8 @@ public class SuiteRunService implements DisposableBean {
         return DefaultsReader.read(suiteHome);
     }
 
-    public Map<String, Object> start(RunRequest request, MultipartFile metadata) throws IOException {
+    public Map<String, Object> start(RunRequest request, MultipartFile metadata, MultipartFile searchImport)
+            throws IOException {
         String choice = normalizeChoice(request == null ? null : request.choice);
         if (choice == null && !metadataOnly(request)) {
             throw new IllegalArgumentException(
@@ -61,16 +62,27 @@ public class SuiteRunService implements DisposableBean {
         if (choice == null) {
             choice = "data";
         }
+        if (searchImportPlan(request) && (searchImport == null || searchImport.isEmpty())) {
+            throw new IllegalArgumentException("Select a search import file (.zip)");
+        }
         Path uploaded = storeMetadata(request, metadata);
+        Path searchFile;
+        try {
+            searchFile = storeSearchImport(request, searchImport);
+        } catch (RuntimeException | IOException ex) {
+            deleteUpload(uploaded);
+            throw ex;
+        }
         synchronized (gate) {
             if (current != null && current.running) {
-                deleteMetadata(uploaded);
+                deleteUpload(uploaded);
+                deleteUpload(searchFile);
                 throw new IllegalStateException("A run is already in progress");
             }
             Run run = new Run(choice);
             current = run;
             String selected = choice;
-            workers.submit(() -> execute(run, request, selected, uploaded));
+            workers.submit(() -> execute(run, request, selected, uploaded, searchFile));
             return status();
         }
     }
@@ -109,14 +121,14 @@ public class SuiteRunService implements DisposableBean {
         return Files.readString(report, StandardCharsets.UTF_8);
     }
 
-    private void execute(Run run, RunRequest request, String choice, Path metadataFile) {
+    private void execute(Run run, RunRequest request, String choice, Path metadataFile, Path searchFile) {
         Path screenFile = null;
         try {
             if (!Files.isRegularFile(suiteHome.resolve("AdsBeSanity.java"))) {
                 finish(run, 2, "AdsBeSanity.java was not found in " + suiteHome);
                 return;
             }
-            screenFile = writeScreenFile(request, choice, metadataFile);
+            screenFile = writeScreenFile(request, choice, metadataFile, searchFile);
             String compile = compileSuite();
             if (compile != null) {
                 finish(run, 2, compile);
@@ -170,7 +182,8 @@ public class SuiteRunService implements DisposableBean {
                     // The next run writes a new file. This copy is removed when the process can.
                 }
             }
-            deleteMetadata(metadataFile);
+            deleteUpload(metadataFile);
+            deleteUpload(searchFile);
         }
     }
 
@@ -239,15 +252,37 @@ public class SuiteRunService implements DisposableBean {
         return target;
     }
 
-    private static void deleteMetadata(Path metadataFile) {
-        if (metadataFile == null) {
+    private Path storeSearchImport(RunRequest request, MultipartFile searchImport) throws IOException {
+        if (searchImport == null || searchImport.isEmpty() || !searchImportPlan(request)) {
+            return null;
+        }
+        String original = searchImport.getOriginalFilename();
+        String base = original == null ? "search-import.zip" : Path.of(original.replace('\\', '/')).getFileName().toString();
+        if (!base.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+            throw new IllegalArgumentException("Search import file must be a .zip file");
+        }
+        String cleaned = base.replaceAll("[^A-Za-z0-9._-]", "_");
+        if (cleaned.isBlank() || ".".equals(cleaned) || "..".equals(cleaned) || !cleaned.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+            cleaned = "search-import.zip";
+        }
+        Path dir = Files.createTempDirectory("ads-be-sanity-search-");
+        Path target = dir.resolve(cleaned);
+        searchImport.transferTo(target);
+        return target;
+    }
+
+    private static void deleteUpload(Path uploaded) {
+        if (uploaded == null) {
             return;
         }
         try {
-            Files.deleteIfExists(metadataFile);
-            Path parent = metadataFile.getParent();
-            if (parent != null && parent.getFileName().toString().startsWith("ads-be-sanity-metadata-")) {
-                Files.deleteIfExists(parent);
+            Files.deleteIfExists(uploaded);
+            Path parent = uploaded.getParent();
+            if (parent != null) {
+                String folder = parent.getFileName().toString();
+                if (folder.startsWith("ads-be-sanity-metadata-") || folder.startsWith("ads-be-sanity-search-")) {
+                    Files.deleteIfExists(parent);
+                }
             }
         } catch (IOException ignored) {
             // The next run stores a new copy. This file is removed when the process can.
@@ -263,7 +298,12 @@ public class SuiteRunService implements DisposableBean {
         return plan.startsWith("import-");
     }
 
-    private Path writeScreenFile(RunRequest request, String choice, Path metadataFile) throws IOException {
+    private static boolean searchImportPlan(RunRequest request) {
+        String plan = request == null || blank(request.runPlan) ? "" : request.runPlan.trim().toLowerCase(Locale.ROOT);
+        return "create-metadata-search-import-ingest".equals(plan);
+    }
+
+    private Path writeScreenFile(RunRequest request, String choice, Path metadataFile, Path searchFile) throws IOException {
         RunRequest safe = request == null ? new RunRequest() : request;
         StringBuilder body = new StringBuilder();
         line(body, "ADS_HOST", text(safe.host, "ads-gcp.platform3solutions.com"));
@@ -286,6 +326,9 @@ public class SuiteRunService implements DisposableBean {
         }
         if (metadataFile != null) {
             line(body, "ADS_METADATA_UPLOAD", metadataFile.toAbsolutePath().toString());
+        }
+        if (searchFile != null) {
+            line(body, "ADS_SEARCH_IMPORT", searchFile.toAbsolutePath().toString());
         }
         Path file = Files.createTempFile("ads-be-sanity-screen-", ".env");
         Files.writeString(file, body.toString(), StandardCharsets.UTF_8);

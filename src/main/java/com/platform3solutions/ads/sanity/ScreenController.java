@@ -29,26 +29,28 @@ public class ScreenController {
 
     @PostMapping(value = "/api/runs", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Map<String, Object>> start(@RequestBody RunRequest request) {
-        return accepted(request, null);
+        return accepted(request, null, null);
     }
 
     @PostMapping(value = "/api/runs", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<Map<String, Object>> startWithMetadata(
             @RequestPart("request") RunRequest request,
-            @RequestPart(value = "metadata", required = false) MultipartFile metadata) {
-        return accepted(request, metadata);
+            @RequestPart(value = "metadata", required = false) MultipartFile metadata,
+            @RequestPart(value = "searchImport", required = false) MultipartFile searchImport) {
+        return accepted(request, metadata, searchImport);
     }
 
-    private ResponseEntity<Map<String, Object>> accepted(RunRequest request, MultipartFile metadata) {
+    private ResponseEntity<Map<String, Object>> accepted(
+            RunRequest request, MultipartFile metadata, MultipartFile searchImport) {
         try {
-            return ResponseEntity.accepted().body(runs.start(request, metadata));
+            return ResponseEntity.accepted().body(runs.start(request, metadata, searchImport));
         } catch (IllegalArgumentException ex) {
             return ResponseEntity.badRequest().body(Map.of("running", false, "message", ex.getMessage()));
         } catch (IllegalStateException ex) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(Map.of("running", true, "message", ex.getMessage()));
         } catch (IOException ex) {
-            String message = ex.getMessage() == null ? "Could not store the metadata file" : ex.getMessage();
+            String message = ex.getMessage() == null ? "Could not store the uploaded file" : ex.getMessage();
             return ResponseEntity.badRequest().body(Map.of("running", false, "message", message));
         }
     }

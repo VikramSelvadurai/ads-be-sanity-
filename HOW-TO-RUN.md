@@ -66,14 +66,15 @@ The run option selects the case:
 
 1. Application creation + metadata upload
 2. Application creation + metadata upload + Ingestion
-3. Application creation + metadata upload + Ingestion + Search creation
-4. Application creation + metadata upload + Ingestion + Search creation + Apply retention
-5. Application creation + metadata upload + Ingestion + Search creation + Apply retention + Create purge dispose policy + Dispose purge
-6. Application import (with metadata and Search TPCH) + Ingestion
-7. Application import (with metadata and Search TPCH) + Ingestion + Apply retention
-8. Application import (with metadata and Search TPCH) + Ingestion + Apply retention + Create purge dispose policy + Dispose purge
+3. Application creation + metadata upload + Search_Import + Ingestion
+4. Application creation + metadata upload + Ingestion + Search creation
+5. Application creation + metadata upload + Ingestion + Search creation + Apply retention
+6. Application creation + metadata upload + Ingestion + Search creation + Apply retention + Create purge dispose policy + Dispose purge
+7. Application import (with metadata and Search TPCH) + Ingestion
+8. Application import (with metadata and Search TPCH) + Ingestion + Apply retention
+9. Application import (with metadata and Search TPCH) + Ingestion + Apply retention + Create purge dispose policy + Dispose purge
 
-Every application this suite creates or imports is named `dev_sanity_yyyy-MM-dd HH-mm-ss`, for example `dev_sanity_2026-12-16 13-57-38`. ADS allows 30 characters and rejects `:` in the name, so the time uses hyphens. A later application created in the same second uses the next second. The first choice, application creation plus metadata upload, disables the Ingestion section. The Metadata file is used for application creation. Leave it empty to use `Metadata_Upload/tpch.json`. An application import run keeps `Import_Application/Tpch.zip` and does not use the uploaded file; that field is disabled for the three import choices. When another choice includes ingestion, the one selected mode runs. The three application import choices also run every saved search on the imported application, once as a normal query and once as a background search. Search creation, apply retention, create purge dispose policy, and dispose purge are part of the later choices. The suite records those cases and does not call their APIs yet. `./run.sh` without `ADS_RUN_PLAN` still uses `--dry-run`, `--skip-ingestion`, `--skip-import`, and `--cleanup`.
+Every application this suite creates or imports is named `dev_sanity_yyyy-MM-dd HH-mm-ss`, for example `dev_sanity_2026-12-16 13-57-38`. ADS allows 30 characters and rejects `:` in the name, so the time uses hyphens. A later application created in the same second uses the next second. The first choice, application creation plus metadata upload, disables the Ingestion section. The Metadata file is used for application creation. Leave it empty to use `Metadata_Upload/tpch.json`. An application import run keeps `Import_Application/Tpch.zip` and does not use the uploaded file; that field is disabled for the three import choices. Choice 3 shows a Search import file field and requires a `.zip`. After the application is created and the metadata job completes, that zip is posted as form field `file` to `POST /v1/search-service/application/advance-search/import-search?applicationId=<created id>`. The case passes when every `importReport` entry has status `Success`. Ingestion starts after that import. When another choice includes ingestion, the one selected mode runs. The three application import choices also run every saved search on the imported application, once as a normal query and once as a background search. Search creation, apply retention, create purge dispose policy, and dispose purge are part of the later choices. The suite records those cases and does not call their APIs yet. `./run.sh` without `ADS_RUN_PLAN` still uses `--dry-run`, `--skip-ingestion`, `--skip-import`, and `--cleanup`. `ADS_RUN_PLAN=create-metadata-search-import-ingest` selects choice 3 from the terminal. `ADS_SEARCH_IMPORT` is the zip path.
 
 One run at a time. The page shows the script output and the pass, fail, and skipped counts. The report is still `reports/ads-be-sanity-<timestamp>.txt`.
 
@@ -235,7 +236,7 @@ Search calls `GET /v1/core-system/application/id/by-name` for the imported appli
 | Name | Default | Reaction |
 |---|---|---|
 | `ADS_POLL_JOB` | `true` | After a trigger is accepted, poll until the job is `COMPLETED` or a terminal failure, or until the timeout |
-| `ADS_JOB_TIMEOUT_SECONDS` | `180` | Stop polling and fail the case when the job is still running |
+| `ADS_JOB_TIMEOUT_SECONDS` | `180` | Stop polling and fail the case when the job is still running. The local `ads-be-sanity.env` sets this to `1000` |
 | `ADS_POLL_SECONDS` | `5` | Seconds between ingestion status checks |
 | `ADS_IMPORT_TIMEOUT_SECONDS` | `900` | Stop waiting and fail when import, metadata, or search is still running |
 | `ADS_IMPORT_POLL_SECONDS` | `15` | Seconds between import completion checks |
