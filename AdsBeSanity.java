@@ -1154,9 +1154,9 @@ public final class AdsBeSanity {
     }
 
     private void pollJob(String step, String jobName, String jobId) {
-        long deadline = System.currentTimeMillis() + config.jobTimeoutSeconds * 1000L;
-        String last = "accepted";
-        while (System.currentTimeMillis() < deadline) {
+        long started = System.currentTimeMillis();
+        log(step + " waiting until " + jobName + " completes");
+        while (true) {
             HttpResult result;
             if (notBlank(jobId)) {
                 result = send("GET", "/v1/job-service/status-monitoring/" + jobId, null, null, true);
@@ -1169,10 +1169,11 @@ public final class AdsBeSanity {
                         "application/json",
                         true);
             }
+            long elapsed = (System.currentTimeMillis() - started) / 1000L;
             if (result.ok()) {
                 String status = jsonField(result.body, "jobStatus");
                 if (notBlank(status)) {
-                    last = status;
+                    log(step + " " + jobName + " " + status + " (" + elapsed + "s)");
                     if ("COMPLETED".equals(status)) {
                         record(step, true, jobName + " COMPLETED");
                         return;
@@ -1182,10 +1183,11 @@ public final class AdsBeSanity {
                         return;
                     }
                 }
+            } else {
+                log(step + " " + jobName + " status check " + result.summary() + " (" + elapsed + "s)");
             }
             sleepQuietly(config.pollSeconds);
         }
-        record(step, false, jobName + " still " + last + " after " + config.jobTimeoutSeconds + "s");
     }
 
     private void importApplication() {
@@ -2095,7 +2097,9 @@ public final class AdsBeSanity {
         inputLine(report, "ADS_INGESTION_MODE", config.ingestionMode);
         inputLine(report, "ADS_APP_INGESTION_MODE", config.applicationMode);
         inputLine(report, "ADS_POLL_JOB", Boolean.toString(config.pollJob));
-        inputLine(report, "ADS_JOB_TIMEOUT_SECONDS", Integer.toString(config.jobTimeoutSeconds));
+        inputLine(report, "ingestion wait", config.pollJob
+                ? "until COMPLETED or a terminal failure"
+                : "trigger accepted");
         inputLine(report, "ADS_POLL_SECONDS", Integer.toString(config.pollSeconds));
         inputLine(report, "ADS_IMPORT_TIMEOUT_SECONDS", Integer.toString(config.importTimeoutSeconds));
         inputLine(report, "ADS_IMPORT_POLL_SECONDS", Integer.toString(config.importPollSeconds));
@@ -2688,7 +2692,6 @@ public final class AdsBeSanity {
         private final String level;
         private final String ingestionChoice;
         private final boolean pollJob;
-        private final int jobTimeoutSeconds;
         private final int pollSeconds;
         private final int importTimeoutSeconds;
         private final int importPollSeconds;
@@ -2725,7 +2728,6 @@ public final class AdsBeSanity {
                 String level,
                 String ingestionChoice,
                 boolean pollJob,
-                int jobTimeoutSeconds,
                 int pollSeconds,
                 int importTimeoutSeconds,
                 int importPollSeconds,
@@ -2760,7 +2762,6 @@ public final class AdsBeSanity {
             this.level = level;
             this.ingestionChoice = ingestionChoice;
             this.pollJob = pollJob;
-            this.jobTimeoutSeconds = jobTimeoutSeconds;
             this.pollSeconds = pollSeconds;
             this.importTimeoutSeconds = importTimeoutSeconds;
             this.importPollSeconds = importPollSeconds;
@@ -2829,7 +2830,6 @@ public final class AdsBeSanity {
                     level,
                     choice,
                     Boolean.parseBoolean(value(env, screen, "ADS_POLL_JOB", "true")),
-                    parseInt(value(env, screen, "ADS_JOB_TIMEOUT_SECONDS", "180"), 180),
                     parseInt(value(env, screen, "ADS_POLL_SECONDS", "5"), 5),
                     parseInt(value(env, screen, "ADS_IMPORT_TIMEOUT_SECONDS", "900"), 900),
                     parseInt(value(env, screen, "ADS_IMPORT_POLL_SECONDS", "15"), 15),

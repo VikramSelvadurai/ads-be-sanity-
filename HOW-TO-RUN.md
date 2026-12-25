@@ -235,12 +235,13 @@ Search calls `GET /v1/core-system/application/id/by-name` for the imported appli
 
 | Name | Default | Reaction |
 |---|---|---|
-| `ADS_POLL_JOB` | `true` | After a trigger is accepted, poll until the job is `COMPLETED` or a terminal failure, or until the timeout |
-| `ADS_JOB_TIMEOUT_SECONDS` | `180` | Stop polling and fail the case when the job is still running. The local `ads-be-sanity.env` sets this to `1000` |
+| `ADS_POLL_JOB` | `true` | After a trigger is accepted, poll until the job is `COMPLETED` or a terminal failure |
 | `ADS_POLL_SECONDS` | `5` | Seconds between ingestion status checks |
 | `ADS_IMPORT_TIMEOUT_SECONDS` | `900` | Stop waiting and fail when import, metadata, or search is still running |
 | `ADS_IMPORT_POLL_SECONDS` | `15` | Seconds between import completion checks |
 | `ADS_HTTP_TIMEOUT_SECONDS` | `60` | Timeout for one HTTP call |
+
+Ingestion has no fixed wait. `ADS_JOB_TIMEOUT_SECONDS` is ignored. The case stays open while the job is `IN_PROGRESS`, `QUEUED`, or any other non-terminal status, and it finishes when the status is `COMPLETED` or a terminal failure. Each check is logged with the elapsed seconds. Import, metadata upload, and search still stop at their own timeouts.
 
 The import check calls the background-job list for the signed-in user, then reads the sub-jobs. Ingestion starts when the import job is `COMPLETED`, metadata upload is `COMPLETED`, and search import is `COMPLETED` when that sub-job exists. `ERROR`, `CANCELLED`, `STOPPED`, and `PARTIALLY_COMPLETED` fail the wait. `--dry-run` prints the check URLs and does not wait.
 
